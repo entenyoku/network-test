@@ -1,4 +1,4 @@
-﻿<#
+﻿<# 
 .SYNOPSIS
 CSCA 网络自检 eur4
 修复：curl 时间带 s 无法转 double 的 bug
