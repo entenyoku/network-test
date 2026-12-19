@@ -151,19 +151,6 @@ function Invoke-LocalSelfCheck {
     $Web = "ly.csca.cn"
     Write-Line
 
-    Write-Host "[1/6] DNS 解析 $Web" -ForegroundColor Yellow
-    try {
-        Resolve-DnsName $Web -ErrorAction Stop | Select-Object Name, Type, IPAddress | Format-Table -AutoSize
-    } catch {
-        Write-Host "  DNS 解析失败：$($_.Exception.Message)" -ForegroundColor Red
-    }
-    Write-Line
-
-    Write-Host "[2/6] 网页端口 tcp/80" -ForegroundColor Yellow
-    $r = Test-NetConnection -ComputerName $Web -Port 80 -WarningAction SilentlyContinue
-    Write-Host "  TcpTestSucceeded = $($r.TcpTestSucceeded)  RemoteAddress = $($r.RemoteAddress)"
-    Write-Line
-
     Write-Host "[3/6] HTTP 响应" -ForegroundColor Yellow
     & curl.exe -s -o NUL -w "  HTTP %{http_code}  总耗时 %{time_total}s  连接 %{time_connect}s`n" --max-time 12 "http://$Web"
     Write-Line
@@ -178,14 +165,7 @@ function Invoke-LocalSelfCheck {
     Get-ChildItem Env: | Where-Object { $_.Name -match 'proxy' } | Format-Table Name, Value -AutoSize
     Write-Line
 
-    Write-Host "[6/6] 读取本地配置文件（当前工作目录）" -ForegroundColor Yellow
-    Write-Host "  --- CSCATestSoftware.ini ---"
-    Get-Content .\CSCATestSoftware.ini -ErrorAction SilentlyContinue
-    Write-Host "`n  --- ksCtrlSvc.ini ---"
-    Get-Content .\ksCtrlSvc.ini -ErrorAction SilentlyContinue
-    Write-Host "`n  --- ProcessChecker.json ---"
-    Get-Content .\ProcessChecker.json -ErrorAction SilentlyContinue
-    Write-Line
+
 
     Write-Host "提示：DNS失败检查DNS/hosts；tcp80失败检查防火墙；HTTP异常检查代理；6000=False代表巡检服务未启动" -ForegroundColor Cyan
 }
