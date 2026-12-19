@@ -1,7 +1,4 @@
-<#
-.SYNOPSIS
-CSCA 网络自检：单IP成功即停止该域名剩余IP测试
-#>
+
 $ErrorActionPreference = "Continue"
 
 function Write-Line {

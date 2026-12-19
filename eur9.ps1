@@ -1,9 +1,4 @@
-﻿<# 
-.SYNOPSIS
-CSCA 网络自检 eur9
-修复：curl 时间带 s 无法转 double 的 bug
-规则：拿到IP依次测试，第一个合格（全部端口200、总耗时<2s）就停止该域名剩余IP
-#>
+﻿
 $ErrorActionPreference = "Continue"
 
 function Write-Line {
