@@ -87,7 +87,8 @@ function Test-IpAndPorts {
                 $proto = "http"
                 $curlOpt = ""
             }
-            $targetUrl = "$proto://$ip`:$port/"
+            # 修复：${ip} 隔离变量
+            $targetUrl = "$proto://${ip}:$port/"
             $code = curl.exe $curlOpt -s -o NUL -w "%{http_code}" `
                 --connect-timeout 5 --max-time 10 `
                 -H "Host: $HostName" $targetUrl 2>$null
