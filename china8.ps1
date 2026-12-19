@@ -1,5 +1,4 @@
-﻿
-$ErrorActionPreference = "Continue"
+﻿$ErrorActionPreference = "Continue"
 
 function Write-Line {
     Write-Host ("-" * 62) -ForegroundColor DarkGray
