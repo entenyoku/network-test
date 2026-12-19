@@ -1,26 +1,15 @@
 <#
 .SYNOPSIS
-CSCA 统一网络诊断工具
-功能：多DNS解析对照、公网IPv4去重筛选、TCP端口连通、HTTP/HTTPS状态检测、本地代理/端口/配置自检
-.PARAMETER ExamNode
-考点节点名称，例如 china1，自动解析 china1.csca.cn
-.PARAMETER DnsList
-用来对照测试的 DNS 服务器列表，默认：本机默认、1.1.1.1、9.9.9.9、208.67.222.222
-.EXAMPLE
-.\FullDiagnose.ps1 -ExamNode china1
+CSCA 现场故障诊断，内置 china1
+功能：本机DNS优先，失败自动切换公共DNS；公网IP端口连通、HTTP、代理检查
 #>
-param(
-    [string]$ExamNode = "",
-    [string[]]$DnsList = @($null, "1.1.1.1", "9.9.9.9", "208.67.222.222")
-)
-
 $ErrorActionPreference = "Continue"
 
 function Write-Line {
     Write-Host ("-" * 62) -ForegroundColor DarkGray
 }
 
-# 判断是否为私有 IPv4
+# 判断私有 IPv4
 function Test-IsPrivateIpv4 {
     param([string]$ip)
     $oct = $ip -split '\.' | ForEach-Object { [int]$_ }
@@ -31,7 +20,7 @@ function Test-IsPrivateIpv4 {
     return $false
 }
 
-# 单个 DNS 解析，返回 IPv4 / IPv6
+# 单个 DNS 解析
 function Get-DnsResolveResult {
     param(
         [string]$HostName,
@@ -45,19 +34,15 @@ function Get-DnsResolveResult {
     $text = $raw -join "`n"
     $ipv4List = [regex]::Matches($text, '\b\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}\b') |
         Select-Object -ExpandProperty Value | Select-Object -Unique
-    $ipv6List = [regex]::Matches($text, '\b[0-9a-fA-F:]{5,40}\b') |
-        Where-Object { $_.Value -match ':' -and $_.Value -notmatch '\.' } |
-        Select-Object -ExpandProperty Value | Select-Object -Unique
 
     return [PSCustomObject]@{
-        Raw      = $raw
+        Success  = $ipv4List.Count -gt 0
         DnsUsed  = if ($DnsServer) { $DnsServer } else { "本机默认" }
         Ipv4List = $ipv4List
-        Ipv6List = $ipv6List
     }
 }
 
-# 统一端口 + HTTP 探测入口
+# 端口 + HTTP 探测
 function Test-IpAndPorts {
     param(
         [string]$HostName,
@@ -65,10 +50,9 @@ function Test-IpAndPorts {
         [string[]]$Ports
     )
     if (-not $PublicIpv4 -or $PublicIpv4.Count -eq 0) {
-        Write-Host "没有待测试的公网 IPv4。"
+        Write-Host "无公网IPv4可供测试。"
         return
     }
-
     foreach ($ip in $PublicIpv4) {
         Write-Host "`n--- 测试地址：$ip ---"
         foreach ($port in $Ports) {
@@ -78,7 +62,6 @@ function Test-IpAndPorts {
                 continue
             }
             Write-Host "[TCP] $ip :$port 连通"
-
             if ($port -eq 443) {
                 $proto = "https"
                 $curlOpt = "-k"
@@ -86,100 +69,73 @@ function Test-IpAndPorts {
                 $proto = "http"
                 $curlOpt = ""
             }
-            # 字符串拼接，彻底规避变量+冒号解析bug
             $targetUrl = $proto + "://" + $ip + ":" + $port + "/"
-            $code = curl.exe $curlOpt -s -o NUL -w "%{http_code}" `
-                --connect-timeout 5 --max-time 10 `
-                -H "Host: $HostName" $targetUrl 2>$null
+            $code = curl.exe $curlOpt -s -o NUL -w "%{http_code}" --connect-timeout 5 --max-time 10 -H "Host: $HostName" $targetUrl 2>$null
             Write-Host "    $proto 状态：$code"
         }
     }
 }
 
-# 一个域名完整流程：多DNS解析汇总 + 过滤IP + 批量探测
+# 域名诊断：本机优先，失败再试公共DNS
 function Invoke-DomainDiagnose {
     param(
         [string]$HostName,
-        [string[]]$Ports,
-        [string[]]$DnsServerAddresses
+        [string[]]$Ports
     )
     Write-Host "`n========================================"
     Write-Host "域名：$HostName"
     Write-Host "========================================"
 
-    $allResolve = @()
-    $allIpv4 = @()
-    foreach ($dns in $DnsList) {
+    $dnsCandidates = @($null, "1.1.1.1", "9.9.9.9", "208.67.222.222")
+    $foundResult = $null
+
+    foreach ($dns in $dnsCandidates) {
+        Write-Host "尝试 DNS：$(if ($dns) { $dns } else { "本机默认" })"
         $r = Get-DnsResolveResult -HostName $HostName -DnsServer $dns
-        $allResolve += $r
-        $allIpv4 += $r.Ipv4List
-        Write-Host "`n--- 使用 DNS：$($r.DnsUsed) 原始 nslookup ---"
-        $r.Raw | ForEach-Object { Write-Host $_ }
+        if ($r.Success) {
+            Write-Host "✅ 解析成功，停止后续DNS尝试" -ForegroundColor Green
+            $foundResult = $r
+            break
+        }
+        Write-Host "❌ 该DNS解析失败，继续下一个" -ForegroundColor DarkGray
     }
 
-    $candidateIp = $allIpv4 | Select-Object -Unique
+    if (-not $foundResult) {
+        Write-Host "`n❌ 全部候选DNS均解析失败，判定DNS解析故障" -ForegroundColor Red
+        return
+    }
+
     $publicIpv4 = @()
-    $privateIpv4 = @()
-    $dnsSelfIp = @()
-    foreach ($ip in $candidateIp) {
-        if ($DnsServerAddresses -contains $ip) {
-            $dnsSelfIp += $ip
-            continue
-        }
-        if (Test-IsPrivateIpv4 $ip) {
-            $privateIpv4 += $ip
-        } else {
+    foreach ($ip in $foundResult.Ipv4List) {
+        if (-not (Test-IsPrivateIpv4 $ip)) {
             $publicIpv4 += $ip
         }
     }
-
-    Write-Host "`n【汇总地址】"
-    if ($dnsSelfIp.Count -gt 0) {
-        Write-Host "DNS 服务器自身地址（排除）：$($dnsSelfIp -join ', ')"
-    }
-    if ($privateIpv4.Count -gt 0) {
-        Write-Host "私有/内网 IPv4（跳过测试）：$($privateIpv4 -join ', ')"
-    }
-    Write-Host "公网 IPv4（待测试，去重并集）：$($publicIpv4 -join ', ')"
-
+    Write-Host "拿到公网IPv4：$($publicIpv4 -join ', ')"
     Test-IpAndPorts -HostName $HostName -PublicIpv4 $publicIpv4 -Ports $Ports
 }
 
-# 本地自检模块
+# 本地自检：只保留代理检查
 function Invoke-LocalSelfCheck {
-    Write-Host "`n`n===== 简易自检模块（代理、本地端口、配置文件） =====" -ForegroundColor Cyan
-    $Web = "ly.csca.cn"
+    Write-Host "`n`n===== 本地自检（代理） =====" -ForegroundColor Cyan
     Write-Line
+    Write-Host "[系统代理检测]" -ForegroundColor Yellow
+    $winhttpProxy = netsh winhttp show proxy | Out-String
+    Write-Host "WinHTTP 系统代理：`n$winhttpProxy"
 
-    Write-Host "[3/6] HTTP 响应" -ForegroundColor Yellow
-    & curl.exe -s -o NUL -w "  HTTP %{http_code}  总耗时 %{time_total}s  连接 %{time_connect}s`n" --max-time 12 "http://$Web"
+    $webProxy = [System.Net.WebRequest]::GetSystemWebProxy()
+    $testUri = [Uri]"http://ly.csca.cn"
+    $proxyUrl = $webProxy.GetProxy($testUri)
+    if ($proxyUrl -and $proxyUrl -ne $testUri) {
+        Write-Host ".NET 命中代理：$proxyUrl" -ForegroundColor Red
+    } else {
+        Write-Host ".NET 无代理" -ForegroundColor Green
+    }
     Write-Line
-
-    Write-Host "[4/6] 本地进程巡检端口 127.0.0.1:6000" -ForegroundColor Yellow
-    $l = Test-NetConnection -ComputerName 127.0.0.1 -Port 6000 -WarningAction SilentlyContinue
-    Write-Host "  6000 端口 = $($l.TcpTestSucceeded) （考试客户端运行才应为 True）"
-    Write-Line
-
-    Write-Host "[5/6] 系统代理与环境变量" -ForegroundColor Yellow
-    netsh winhttp show proxy
-    Get-ChildItem Env: | Where-Object { $_.Name -match 'proxy' } | Format-Table Name, Value -AutoSize
-    Write-Line
-
-
-
-    Write-Host "提示：DNS失败检查DNS/hosts；tcp80失败检查防火墙；HTTP异常检查代理；6000=False代表巡检服务未启动" -ForegroundColor Cyan
+    Write-Host "判断参考：全部DNS失败=解析故障；解析成功但TCP/HTTP不通=链路/防火墙；存在代理可能干扰业务。"
 }
 
-# ========== 主流程 ==========
-$dnsServerIps = $DnsList | Where-Object { $_ -ne $null }
-
-Invoke-DomainDiagnose -HostName "ly.csca.cn" -Ports @(80) -DnsServerAddresses $dnsServerIps
-
-if ($ExamNode -ne "") {
-    $nodeDomain = "$ExamNode.csca.cn"
-    Invoke-DomainDiagnose -HostName $nodeDomain -Ports @(443, 8000) -DnsServerAddresses $dnsServerIps
-} else {
-    Write-Host "`n未传入节点名称，跳过 xxx.csca.cn 深度检查。示例参数：-ExamNode china1"
-}
-
+# ========== 主流程，写死 china1 ==========
+Invoke-DomainDiagnose -HostName "ly.csca.cn" -Ports @(80)
+Invoke-DomainDiagnose -HostName "china1.csca.cn" -Ports @(443, 8000)
 Invoke-LocalSelfCheck
