@@ -1,7 +1,6 @@
 <#
 .SYNOPSIS
-CSCA 一体化网络自检
-顺序：1.ly解析 2.ly连通测试 3.china1解析 4.china1连通测试 5.代理检查
+CSCA 网络自检：单IP成功即停止该域名剩余IP测试
 #>
 $ErrorActionPreference = "Continue"
 
@@ -43,19 +42,21 @@ function ResolveWithFallback {
     return $null
 }
 
-function TestPortAndHttp {
+function TestPortAndHttpStopOnFirstSuccess {
     param(
         [string]$HostName,
         [string[]]$IpList,
         [int[]]$Ports
     )
     foreach ($ip in $IpList) {
-        Write-Host "`n--- 测试地址：$ip ---"
+        Write-Host "`n—— 测试地址：$ip ——"
+        $allOk = $true
         foreach ($port in $Ports) {
             $tcp = Test-NetConnection $ip -Port $port -WarningAction SilentlyContinue
             if (-not $tcp.TcpTestSucceeded) {
                 Write-Host "[TCP] $ip :$port 不通"
-                continue
+                $allOk = $false
+                break
             }
             Write-Host "[TCP] $ip :$port 连通"
             if ($port -eq 443) {
@@ -68,8 +69,22 @@ function TestPortAndHttp {
             $url = $proto + "://" + $ip + ":" + $port + "/"
             $ret = curl.exe $curlOpt -s -o NUL -w "%{http_code} %{time_total}s %{time_connect}s" --connect-timeout 5 --max-time 10 -H "Host: $HostName" $url 2>$null
             Write-Host "    $proto 结果：$ret"
+            # 简单判断：http_code 为 200 且总耗时 < 2s 视为合格
+            $parts = $ret -split '\s+'
+            $code = $parts[0]
+            $timeTotal = [double]$parts[1]
+            if ($code -ne "200" -or $timeTotal -ge 2.0) {
+                Write-Host "    ⚠️ 该地址不符合快速通过条件，继续尝试下一个IP" -ForegroundColor Yellow
+                $allOk = $false
+                break
+            }
+        }
+        if ($allOk) {
+            Write-Host "`n✅ 该地址全部端口测试合格，跳过剩余IP，进入下一项" -ForegroundColor Green
+            return
         }
     }
+    Write-Host "`n❌ 全部IP测试均未通过" -ForegroundColor Red
 }
 
 Write-Host "===== CSCA 网络自检 =====" -ForegroundColor Cyan
@@ -80,10 +95,10 @@ Write-Host "[1] ly.csca.cn DNS 解析" -ForegroundColor Yellow
 $lyIps = ResolveWithFallback "ly.csca.cn"
 Write-Line
 
-# [2] ly.csca.cn 连通 & HTTP 测试
+# [2] ly.csca.cn 端口、HTTP 测试（第一个合格即停止）
 Write-Host "[2] ly.csca.cn 端口、HTTP 测试" -ForegroundColor Yellow
 if ($lyIps) {
-    TestPortAndHttp -HostName "ly.csca.cn" -IpList $lyIps -Ports @(80)
+    TestPortAndHttpStopOnFirstSuccess -HostName "ly.csca.cn" -IpList $lyIps -Ports @(80)
 } else {
     Write-Host "跳过：域名解析失败" -ForegroundColor Red
 }
@@ -94,10 +109,10 @@ Write-Host "[3] china1.csca.cn DNS 解析" -ForegroundColor Yellow
 $nodeIps = ResolveWithFallback "china1.csca.cn"
 Write-Line
 
-# [4] china1.csca.cn 端口、HTTP 测试
+# [4] china1.csca.cn 端口、HTTP 测试（第一个合格即停止）
 Write-Host "[4] china1.csca.cn 端口、HTTP 测试" -ForegroundColor Yellow
 if ($nodeIps) {
-    TestPortAndHttp -HostName "china1.csca.cn" -IpList $nodeIps -Ports @(443, 8000)
+    TestPortAndHttpStopOnFirstSuccess -HostName "china1.csca.cn" -IpList $nodeIps -Ports @(443, 8000)
 } else {
     Write-Host "跳过：域名解析失败" -ForegroundColor Red
 }
