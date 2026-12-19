@@ -7,7 +7,7 @@ CSCA 统一网络诊断工具
 .PARAMETER DnsList
 用来对照测试的 DNS 服务器列表，默认：本机默认、1.1.1.1、9.9.9.9、208.67.222.222
 .EXAMPLE
-.\CSCA-Diagnose.ps1 -ExamNode china1
+.\FullDiagnose.ps1 -ExamNode china1
 #>
 param(
     [string]$ExamNode = "",
@@ -79,7 +79,6 @@ function Test-IpAndPorts {
             }
             Write-Host "[TCP] $ip :$port 连通"
 
-            # 统一构造 curl，区分 http / https
             if ($port -eq 443) {
                 $proto = "https"
                 $curlOpt = "-k"
@@ -87,8 +86,8 @@ function Test-IpAndPorts {
                 $proto = "http"
                 $curlOpt = ""
             }
-            # 修复：${ip} 隔离变量
-            $targetUrl = "$proto://${ip}:$port/"
+            # 字符串拼接，彻底规避变量+冒号解析bug
+            $targetUrl = $proto + "://" + $ip + ":" + $port + "/"
             $code = curl.exe $curlOpt -s -o NUL -w "%{http_code}" `
                 --connect-timeout 5 --max-time 10 `
                 -H "Host: $HostName" $targetUrl 2>$null
@@ -118,7 +117,6 @@ function Invoke-DomainDiagnose {
         $r.Raw | ForEach-Object { Write-Host $_ }
     }
 
-    # 去重 + 分类过滤
     $candidateIp = $allIpv4 | Select-Object -Unique
     $publicIpv4 = @()
     $privateIpv4 = @()
@@ -147,7 +145,7 @@ function Invoke-DomainDiagnose {
     Test-IpAndPorts -HostName $HostName -PublicIpv4 $publicIpv4 -Ports $Ports
 }
 
-# 本地自检模块（代理、本地端口、配置文件）
+# 本地自检模块
 function Invoke-LocalSelfCheck {
     Write-Host "`n`n===== 简易自检模块（代理、本地端口、配置文件） =====" -ForegroundColor Cyan
     $Web = "ly.csca.cn"
@@ -195,10 +193,8 @@ function Invoke-LocalSelfCheck {
 # ========== 主流程 ==========
 $dnsServerIps = $DnsList | Where-Object { $_ -ne $null }
 
-# 固定域名 ly.csca.cn 测试端口 80
 Invoke-DomainDiagnose -HostName "ly.csca.cn" -Ports @(80) -DnsServerAddresses $dnsServerIps
 
-# 节点域名（可选）
 if ($ExamNode -ne "") {
     $nodeDomain = "$ExamNode.csca.cn"
     Invoke-DomainDiagnose -HostName $nodeDomain -Ports @(443, 8000) -DnsServerAddresses $dnsServerIps
@@ -206,5 +202,4 @@ if ($ExamNode -ne "") {
     Write-Host "`n未传入节点名称，跳过 xxx.csca.cn 深度检查。示例参数：-ExamNode china1"
 }
 
-# 本地自检
 Invoke-LocalSelfCheck
